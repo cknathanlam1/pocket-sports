@@ -122,9 +122,21 @@ export const defaultConfig = {
     pointsToWin: 21,
     decidingSetPoints: 15,
     // Spikes need a jump (phone accelerometer, or J): the jump must start within this window before the swing.
-    jumpLeadMaxMs: 1000,
+    jumpLeadMaxMs: 1800, // generous: "hands up" can come as soon as the set is in the air
     jumpLagMaxMs: 150, // …or this soon after it (detection can trail the swing)
     standingSpikePower: 0.2, // a spike without a jump: power capped to this fraction (≈50 km/h, below SMASH)
+    // Receiving: the ball comes to one side of your body; the phone must point to that side (heading beyond this).
+    reachSideDeg: 10,
+    reachOffsetM: 0.7, // m: how far to the side of the player a served/attacked ball arrives
+    // …and the phone's steering-wheel tilt aims the pass: within passDeadDeg it goes straight to the setter.
+    passDeadDeg: 12,
+    passAimMPerDeg: 0.07, // m of sideways pass per degree of tilt beyond the dead zone
+    passMaxOffM: 5,
+    setDifficultyM: 0.9, // a pass this far off the setter's spot starts making the set harder (smaller window, spray)
+    // Attacking: an upward swing ("hands up") before the attack is the jump; then the spike's swing decides the shot.
+    raisePathDeg: 200, // deg/s of upward rotation that counts as raising the hands
+    tipMaxDegPerSec: 550, // a swing slower than this is a light tap = tip
+    crossSweep: 0.45, // swing at least this much across the body = cross-court, otherwise down the line
     timingRingSec: 1.1, // how long before contact the shrinking timing circle appears
     cpuServeDelayMs: 1400,
     cpu: {

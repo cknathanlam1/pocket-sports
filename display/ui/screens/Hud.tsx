@@ -170,14 +170,36 @@ function Hint() {
   return text ? <div className="coach script">{text}</div> : null;
 }
 
-/** Big volleyball timing cue: "Jump!" then "Spike!". */
+/** Big volleyball timing cues ("◀ Left", "Bump!", "Hands up!", "Spike!"). Split screen: one per half. */
 function Cue() {
-  const { cue, screen } = useUi();
-  if (!cue || screen !== 'playing') return null;
+  const { cue, cue2, split, screen } = useUi();
+  if (screen !== 'playing') return null;
   return (
-    <div className="cue" key={cue}>
-      {cue}
-    </div>
+    <>
+      {cue && (
+        <div className={split ? 'cue cue-left' : 'cue'} key={`1${cue}`}>
+          {cue}
+        </div>
+      )}
+      {split && cue2 && (
+        <div className="cue cue-right" key={`2${cue2}`}>
+          {cue2}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Split screen: a divider down the middle and a tag on each half. */
+function SplitFrame() {
+  const { split, coop } = useUi();
+  if (!split) return null;
+  return (
+    <>
+      <div className="split-divider" />
+      <div className="split-tag split-tag-left">P1</div>
+      <div className="split-tag split-tag-right">{coop ? 'P2 · Setter' : 'P2'}</div>
+    </>
   );
 }
 
@@ -207,6 +229,7 @@ export function Hud() {
   return (
     <>
       {matchPoint === 0 && <div className="edge-glow" />}
+      <SplitFrame />
       <Stage>
         <ScoreCard side={0} />
         <ScoreCard side={1} />

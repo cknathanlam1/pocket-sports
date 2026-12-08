@@ -2,7 +2,7 @@
 
 Browser game: the laptop renders a 3D table tennis match (Three.js); a phone joins by QR
 code (no install) and becomes a motion-controlled paddle. Built milestone by milestone
-(M0 scaffold → M5 deploy); see the build spec for the full plan. Current: **M5 built + online 2-player + beach volleyball + local 2-player (two phones)** (Render deploy config, production server hardening, error states, performance pass) on top of M4 audio/practice/tutorial, M3 phone swings and the Claude Design reskin. First deploy and real-phone verification are pending.
+(M0 scaffold → M5 deploy); see the build spec for the full plan. Current: **M5 built + online 2-player + beach volleyball (split-screen first person, body-motion controls) + local 2-player (two phones)** (Render deploy config, production server hardening, error states, performance pass) on top of M4 audio/practice/tutorial, M3 phone swings and the Claude Design reskin. First deploy and real-phone verification are pending.
 
 ## Commands
 - Windows PowerShell blocks `npm.ps1`: use `npm.cmd ...` there (or Git Bash / cmd).
@@ -145,13 +145,19 @@ Pick it on the menu's SPORTS card (`store.sport`, persisted; the menu's backgrou
   `VolleyGame.jump(side, age)`; a spike counts as jumping if the take-off was within `volley.jumpLeadMaxMs` before (or `jumpLagMaxMs` after) the swing. Otherwise it's a standing hit capped at `volley.standingSpikePower` (below SMASH; `hit.standing`), and a one-time toast explains it. Easy assist jumps automatically.
   The HUD cue (`runtime.updateCue`, `store.cue`) says "Jump!" in the run-up (until you've jumped) and "Spike!" at the moment.
 - **Same-team two-player** (Setup → 2 players → Same team, volleyball only, `settings.teamPlay`): player 2's phone is side 0's setter (`humanSetter: [true, false]`, `store.coop`). Their timing places the set along the net (early = toward the left), and borderline timing sprays it.
-  Player 1 digs, serves and spikes. Behind-the-player camera; HUD "P1 + P2". `runtime.slot(player)` maps each phone to { side, who }; `VolleyGame.swing(side, age, f, who)`.
-- Tests: `tests/volley.test.ts` (solver accuracy, 21/15 targets, side-out, full CPU set with dig/set/spike, a scripted human, a mistimed swing); `tests/jump.test.ts` (jump detector, standing vs jumping spikes, Easy auto-jump, human setter, online window bonus).
+  Player 1 digs, serves and spikes. Split-screen first person (see below); HUD "P1 + P2". `runtime.slot(player)` maps each phone to { side, who }; `VolleyGame.swing(side, age, f, who)`.
+- **Body-motion controls (Kinect-style):** the phone sends extra swing features (`controller/motion.ts` `poseOf`, at the swing peak, relative to calibration): `yaw` (heading, + = the player's right; blends the phone's back and top so upright or flat both work), `tilt` (steering-wheel, + = right edge down) and `sweep` (0..1, share of the swing's rotation about the vertical/forward axes = across the body).
+  - Receive: each dig contact has `reach` (−1/+1), the side of the body the ball arrives on (the receiver stops `volley.reachOffsetM` short of it). The phone's heading must be on that side (beyond `reachSideDeg`): opposite side = shank, not moved = sloppy pass (Easy assist: only sloppy). The tilt aims the pass: within `passDeadDeg` it goes to the setter, beyond it drifts sideways (`passAimMPerDeg`). A pass off the setter's spot gives the set contact a `difficulty` (0..1): the AI setter sprays the set, a human setter's window shrinks (up to half).
+  - Attack: an upward swing (`path > raisePathDeg`) while our attack is coming = hands up = the jump (the accelerometer jump and J still work). Then a swing slower than `tipMaxDegPerSec` = tip, `sweep ≥ crossSweep` = cross-court, otherwise down the line; timing only nudges the aim. Mouse: no sweep (timing decides), W = tip, mouse X = body side, A/D = pass angle.
+  - Hit events carry `note` (wrong-side / no-reach / wide-pass / line / cross), shown briefly as that player's call-out.
+- **Split screen** (volleyball, 2 players on one laptop, versus or same team): `VolleyWorld.setSplit(viewers)` renders two first-person halves with scissored viewports (`renderTo`), P1 left, P2 right (the setter in same-team).
+  Each camera sits at the player's eyes (`EYE_BACK` behind, riding the jump), looks downcourt and turns toward the ball and its own contact point. A player's own avatar is on a layer only the other camera draws; teammates are see-through. The timing rings float at the contact point facing the player's camera. HUD: `store.split`, `cue` (left half) / `cue2` (right half): "◀ Left"/"Right ▶" → "Bump!", "Set!", "Hands up!" → "Spike!".
+- Tests: `tests/volley-controls.test.ts` (pose maths, reach side, shank, wide pass → harder set, hands-up jump, line/cross/tip); `tests/volley.test.ts` (solver accuracy, 21/15 targets, side-out, full CPU set with dig/set/spike, a scripted human, a mistimed swing); `tests/jump.test.ts` (jump detector, standing vs jumping spikes, Easy auto-jump, human setter, online window bonus).
 
 ### Local two-player (two phones, one laptop)
 Setup → Players: 2. The laptop opens a second pairing room (`PhoneHost('pocket-sports.room2')`, `runtime.host2`) and shows its QR; player 2's phone calibrates on the phone. Start waits for it.
 Player 2 is side 1 (`controllers: ['human', 'human']`); their swings and taps go through the same lag-compensated `game.swing(1, …)`. No internet hop, so latency is just phone → laptop.
-Works for both sports. The camera switches to a side view (`setView('side')`, nobody see-through). HUD, banners and results say Player 1/Player 2. Each phone gets its own UI state (`publishUiState2` from side 1) and its own hit feedback.
+Works for both sports. Table tennis switches to a side view (`setView('side')`, nobody see-through); volleyball goes split screen, first person. HUD, banners and results say Player 1/Player 2. Each phone gets its own UI state (`publishUiState2` from side 1) and its own hit feedback.
 A dropped phone pauses the match. Settings `players` is persisted.
 
 ## Phone testing over HTTPS

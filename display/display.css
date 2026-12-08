@@ -313,3 +313,11 @@ button.sport:hover { transform: translateY(-2px); }
 /* Volleyball timing cue */
 .cue { position: absolute; left: 50%; top: 300px; transform: translateX(-50%); font: 800 96px var(--font-display); letter-spacing: -0.03em; color: var(--sun-400); -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; animation: ps-pop 220ms var(--ease-out) both; pointer-events: none; white-space: nowrap; }
 @keyframes ps-pop { from { transform: translateX(-50%) scale(1.4); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
+
+/* Split screen (two players, volleyball): a cue per half, a divider and player tags. */
+.cue.cue-left { left: 25%; font-size: 76px; }
+.cue.cue-right { left: 75%; font-size: 76px; }
+.split-divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 6px; transform: translateX(-50%); background: var(--ink); pointer-events: none; z-index: 1; }
+.split-tag { position: fixed; bottom: 18px; padding: 4px 14px; border-radius: 999px; border: 3px solid var(--ink); background: var(--cream, #fff8ec); font: 800 20px var(--font-display); pointer-events: none; z-index: 1; }
+.split-tag-left { left: calc(25% - 24px); color: var(--p1); }
+.split-tag-right { left: calc(75% - 24px); color: var(--p2); }

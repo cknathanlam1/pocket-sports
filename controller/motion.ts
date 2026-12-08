@@ -7,7 +7,7 @@
 // against the angular velocity derived from successive DeviceOrientation quaternions (consistent
 // across browsers) and locks the signed axis permutation + unit scale that fits best.
 import type { Quat } from '../shared/protocol.ts';
-import { invert, multiply } from '../shared/quat.ts';
+import { invert, multiply, rotate } from '../shared/quat.ts';
 import { eulerToQuat } from './orientation.ts';
 
 export type V3 = [number, number, number];
@@ -125,6 +125,37 @@ export interface DetectedSwing {
   face: number; // rad, + = open
   path: number; // deg/s, + = upward brush (topspin)
   roll: number; // deg/s
+  /** Heading of the phone vs calibration at the peak, rad, + = toward the player's right (volleyball: which side of the body). */
+  yaw?: number;
+  /** Steering-wheel tilt at the peak, rad, + = right edge down (volleyball: where a pass goes). */
+  tilt?: number;
+  /** 0..1: how much the swing sweeps across the body rather than straight down/forward (volleyball: cross vs line). */
+  sweep?: number;
+}
+
+/** Phone pose relative to calibration (calibrated frame: x = player's right, y = up, z = toward the player). */
+export interface SwingPose {
+  yaw: number;
+  tilt: number;
+  /** Angular velocity in the calibrated frame (deg/s). */
+  wc: V3;
+}
+
+/**
+ * Pose of the relative rotation r = q0⁻¹·q (current device frame → calibrated frame). Heading blends the
+ * phone's back (phone upright) and its top (phone held flat), so it works whichever way the phone is held.
+ */
+export function poseOf(r: Quat, w: V3): SwingPose {
+  const back = rotate(r, [0, 0, -1]);
+  const top = rotate(r, [0, 1, 0]);
+  const right = rotate(r, [1, 0, 0]);
+  // The top only counts as the phone's back turns vertical (held flat), so a steering-wheel tilt doesn't read as a turn.
+  const hb = Math.hypot(back[0], back[2]);
+  const hx = back[0] + top[0] * (1 - hb);
+  const hz = back[2] + top[2] * (1 - hb);
+  const yaw = Math.hypot(hx, hz) < 0.2 ? 0 : Math.atan2(hx, -hz);
+  const tilt = -Math.asin(Math.max(-1, Math.min(1, right[1])));
+  return { yaw, tilt, wc: rotate(r, w) };
 }
 
 /**
@@ -138,6 +169,8 @@ export class SwingDetector {
   private peak = 0;
   private peakT = 0;
   private peakFace = 0;
+  private peakPose: SwingPose | null = null;
+  private sumC: V3 = [0, 0, 0];
   private prev: { t: number; m: number } | null = null;
   private peakNeighbors: [number, number, number, number] = [0, 0, 0, 0]; // tPrev, mPrev, tNext?, mNext
   private sumX = 0;
@@ -150,7 +183,7 @@ export class SwingDetector {
   }
 
   /** Feed one body-frame rate sample. `face` = current paddle pitch (rad). */
-  push(t: number, w: V3, face: number): DetectedSwing | null {
+  push(t: number, w: V3, face: number, pose: SwingPose | null = null): DetectedSwing | null {
     const p = this.params;
     const m = Math.hypot(w[0], w[1], w[2]);
     let out: DetectedSwing | null = null;
@@ -162,16 +195,20 @@ export class SwingDetector {
       this.peak = 0;
       this.sumX = 0;
       this.sumRoll = 0;
+      this.sumC = [0, 0, 0];
+      this.peakPose = null;
       this.n = 0;
     }
     if (this.state === 'tracking') {
       this.sumX += w[0];
       this.sumRoll += p.rollAxis === 'y' ? w[1] : w[2];
+      if (pose) this.sumC = [this.sumC[0] + pose.wc[0], this.sumC[1] + pose.wc[1], this.sumC[2] + pose.wc[2]];
       this.n++;
       if (m > this.peak) {
         this.peak = m;
         this.peakT = t;
         this.peakFace = face;
+        this.peakPose = pose;
         this.peakNeighbors = [this.prev?.t ?? t, this.prev?.m ?? m, NaN, NaN];
       } else if (Number.isNaN(this.peakNeighbors[2])) {
         this.peakNeighbors[2] = t;
@@ -202,7 +239,13 @@ export class SwingDetector {
     this.state = 'cooldown';
     this.lastPeakT = tPeak;
     const n = Math.max(this.n, 1);
-    return { t: tPeak, peak: this.peak, face: this.peakFace, path: -this.sumX / n, roll: this.sumRoll / n };
+    const out: DetectedSwing = { t: tPeak, peak: this.peak, face: this.peakFace, path: -this.sumX / n, roll: this.sumRoll / n };
+    if (!this.peakPose) return out;
+    // Sweep: share of the mean rotation about the vertical or forward axis (a diagonal swing across the body)
+    // rather than about the left-right axis (a straight chop down).
+    const [cx, cy, cz] = this.sumC;
+    const m = Math.hypot(cx, cy, cz);
+    return { ...out, yaw: this.peakPose.yaw, tilt: this.peakPose.tilt, sweep: m > 1e-6 ? Math.hypot(cy, cz) / m : 0 };
   }
 }
 
@@ -288,6 +331,7 @@ export class MotionPipeline {
     if (!ev.rr) return null;
     const w = this.adapter.rate(ev.rr, ev.t);
     this.lastRate = Math.hypot(...w);
-    return this.detector.push(ev.t, w, this.face());
+    const pose = this.q && this.q0 ? poseOf(multiply(invert(this.q0), this.q), w) : null;
+    return this.detector.push(ev.t, w, this.face(), pose);
   }
 }

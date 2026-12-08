@@ -173,7 +173,7 @@ export class PhoneSession {
     }
     if (swing) {
       // Swings go on the reliable channel, stamped at the peak in the phone clock.
-      this.link.send({ k: 's', t: swing.t, peak: swing.peak, face: swing.face, path: swing.path, roll: swing.roll });
+      this.link.send({ k: 's', t: swing.t, peak: swing.peak, face: swing.face, path: swing.path, roll: swing.roll, yaw: swing.yaw, tilt: swing.tilt, sweep: swing.sweep });
       this.recorder.swing(swing);
       if (this.state.dev) this.set({ lastSwing: swing, recCount: this.recorder.count });
     }

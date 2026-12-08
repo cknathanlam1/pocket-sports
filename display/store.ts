@@ -90,8 +90,12 @@ export interface UiState {
   local2p: boolean;
   /** Volleyball, two players on the same team: player 2's phone is the setter. */
   coop: boolean;
-  /** Big timing cue in the HUD ("Jump!", "Spike!"), or null. */
+  /** Big timing cue in the HUD ("Hands up!", "Spike!"), or null. Split screen: player 1's half. */
   cue: string | null;
+  /** Split screen: player 2's cue (right half). */
+  cue2: string | null;
+  /** Volleyball with two players on this laptop: split screen, first person. */
+  split: boolean;
   machine: MachineSettings;
   practice: { streak: number; best: number; good: number; total: number; last: { key: number; result: PracticeResult } | null };
   /** volume = effects, music = soundtrack (0–1). */
@@ -154,6 +158,8 @@ let state: UiState = {
   local2p: false,
   coop: false,
   cue: null,
+  cue2: null,
+  split: false,
   machine: load<MachineSettings>(MACHINE_KEY, { speed: 6, spin: 'none', placement: 'middle', intervalMs: 900 }),
   practice: { streak: 0, best: 0, good: 0, total: 0, last: null },
   audio: load(AUDIO_KEY, { volume: 0.8, muted: false, music: 0.5 }),

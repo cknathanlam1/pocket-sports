@@ -16,6 +16,12 @@ export interface SwingFeatures {
   path: number;
   /** Roll rate about the phone's long axis, deg/s. + = curve to the hitter's right. */
   roll: number;
+  /** Volleyball (optional): heading vs calibration, rad, + = the player's right side of the body. */
+  yaw?: number;
+  /** Volleyball (optional): steering-wheel tilt, rad, + = right edge down (a pass angled to the right). */
+  tilt?: number;
+  /** Volleyball (optional): 0 = straight down/forward swing, 1 = fully across the body (cross-court spike). */
+  sweep?: number;
 }
 
 export interface ShotIntent {

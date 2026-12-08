@@ -1,7 +1,7 @@
 // Beach volleyball venue in the same toon style: sand, sea, a 16 × 8 m court, net with antennas,
 // palms and umbrellas, four players (each side: main player + AI setter). Engine coords map 1:1.
 import * as THREE from 'three';
-import type { Side } from '../../engine/physics.ts';
+import { type Side, sideSign } from '../../engine/physics.ts';
 import type { VContact, VPlayer, VolleyGame } from '../../engine/volley/game.ts';
 import type { Look } from '../../shared/art/Char.tsx';
 import type { Quat } from '../../shared/protocol.ts';
@@ -20,7 +20,19 @@ const TARGET_R = 0.55; // m
 const SHRINK_FROM = 3.2; // m: radius when the circle appears
 const CUE_COLORS = { p1: 0x2f6fdb, p2: 0xff8a1f, now: 0xffd23f };
 
+// Split screen: each player sees the court through their own eyes.
+const EYE_Y = 1.72; // m
+const EYE_BACK = 1.2; // m behind the player's position, so the arms' reach in front stays in view
+const FP_FOV = 72;
+
+/** Who a split-screen half belongs to. */
+export interface Viewer {
+  side: Side;
+  who: 0 | 1;
+}
+
 const _want = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const REST_R = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.4));
@@ -35,6 +47,16 @@ interface Slot {
 export class VolleyWorld {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(46, 1, 0.1, 300);
+  /** Player 2's half in split screen. */
+  readonly camera2 = new THREE.PerspectiveCamera(FP_FOV, 1, 0.1, 300);
+  /** Split screen: [player 1, player 2] viewers, or null for one shared camera. */
+  private viewers: [Viewer, Viewer] | null = null;
+  private fp = [
+    { pos: new THREE.Vector3(), look: new THREE.Vector3(), fresh: true },
+    { pos: new THREE.Vector3(), look: new THREE.Vector3(), fresh: true },
+  ];
+  private w = 1;
+  private h = 1;
   private ball: THREE.Group;
   private shadow: THREE.Mesh;
   private slots: Slot[] = [];
@@ -95,6 +117,7 @@ export class VolleyWorld {
       s.add(m);
       return m;
     };
+    this.camera.layers.enableAll();
     this.cueTarget = flat(TARGET_R - 0.08, TARGET_R);
     this.cueRing = flat(0.9, 1); // unit ring, scaled to the current radius
   }
@@ -208,8 +231,57 @@ export class VolleyWorld {
     if (view === this.view) return;
     this.view = view;
     const near = this.slots[0]!.a.root;
-    if (view === 'side') unghost(near);
+    if (view === 'side' || this.viewers) unghost(near);
     else ghost(near);
+  }
+
+  /**
+   * Two players on one laptop: split the screen into two first-person views (player 1 left, player 2 right).
+   * Each player's own avatar is moved to a layer only the other half's camera renders.
+   */
+  setSplit(viewers: [Viewer, Viewer] | null): void {
+    this.viewers = viewers;
+    for (const f of this.fp) f.fresh = true;
+    // Teammates of a viewer stand right in front of their eyes: draw them see-through.
+    for (const sl of this.slots) {
+      const isViewer = !!viewers?.some((v) => v.side === sl.side && v.who === sl.who);
+      const mate = !!viewers?.some((v) => v.side === sl.side) && !isViewer;
+      const nearMain = sl.side === 0 && sl.who === 0;
+      if (mate || (!viewers && nearMain && this.view !== 'side')) ghost(sl.a.root);
+      else unghost(sl.a.root);
+    }
+    for (const sl of this.slots) {
+      const i = viewers ? viewers.findIndex((v) => v.side === sl.side && v.who === sl.who) : -1;
+      sl.a.root.traverse((o) => o.layers.set(i < 0 ? 0 : i + 1));
+    }
+    this.camera.fov = viewers ? FP_FOV : 46;
+    this.camera.layers.enableAll();
+    if (viewers) this.camera.layers.disable(1);
+    this.camera2.layers.enableAll();
+    this.camera2.layers.disable(2);
+    this.resize(this.w, this.h);
+  }
+
+  get split(): boolean {
+    return this.viewers !== null;
+  }
+
+  /** Draw the scene: one camera, or two side-by-side halves. */
+  renderTo(r: THREE.WebGLRenderer): void {
+    if (!this.viewers) {
+      r.render(this.scene, this.camera);
+      return;
+    }
+    const half = Math.floor(this.w / 2);
+    r.setScissorTest(true);
+    r.setViewport(0, 0, half, this.h);
+    r.setScissor(0, 0, half, this.h);
+    r.render(this.scene, this.camera);
+    r.setViewport(half, 0, this.w - half, this.h);
+    r.setScissor(half, 0, this.w - half, this.h);
+    r.render(this.scene, this.camera2);
+    r.setScissorTest(false);
+    r.setViewport(0, 0, this.w, this.h);
   }
 
   setPractice(_on: boolean): void {
@@ -249,8 +321,13 @@ export class VolleyWorld {
   }
 
   resize(w: number, h: number): void {
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.w = Math.max(w, 1);
+    this.h = Math.max(h, 1);
+    const aspect = this.viewers ? this.w / 2 / this.h : this.w / this.h;
+    for (const cam of [this.camera, this.camera2]) {
+      cam.aspect = aspect;
+      cam.updateProjectionMatrix();
+    }
   }
 
   /**
@@ -325,14 +402,28 @@ export class VolleyWorld {
     const now = Math.abs(left) < 0.07;
     const color = now ? CUE_COLORS.now : p1 ? CUE_COLORS.p1 : CUE_COLORS.p2;
     const fadeIn = Math.min(1, (lead - left) / 0.2);
+    // Split screen (first person): the sand below your arms is out of view, so the rings float at the contact
+    // point itself, facing the player who'll play it.
+    const vi = this.viewers ? this.viewers.findIndex((v) => v.side === c.side && v.who === c.who) : -1;
+    const cam = vi === 0 ? this.camera : vi === 1 ? this.camera2 : null;
     for (const m of [this.cueTarget, this.cueRing]) {
-      m.position.set(c.p.x, 0.04, c.p.z);
+      if (cam) {
+        m.position.set(c.p.x, c.p.y, c.p.z);
+        m.lookAt(cam.position);
+      } else {
+        m.position.set(c.p.x, 0.04, c.p.z);
+        m.rotation.set(-Math.PI / 2, 0, 0);
+      }
       const mat = m.material as THREE.MeshBasicMaterial;
       mat.color.setHex(color);
       mat.opacity = 0.85 * fadeIn;
     }
     const k = Math.max(0, left) / lead;
-    this.cueRing.scale.setScalar(TARGET_R + (SHRINK_FROM - TARGET_R) * k);
+    // Floating close to your face (split screen): everything smaller.
+    const s = cam ? 0.6 : 1;
+    const from = cam ? 1.1 : SHRINK_FROM;
+    this.cueTarget.scale.setScalar(s);
+    this.cueRing.scale.setScalar(TARGET_R * s + (from - TARGET_R * s) * k);
   }
 
   /** About to attack or serve: arm drawn back overhead. */
@@ -378,7 +469,58 @@ export class VolleyWorld {
     this.ball.scale.set(1 + (1 - sq) * 0.5, sq, 1 + (1 - sq) * 0.5);
   }
 
+  /** First person: at the player's eyes (riding their jump), looking downcourt and following the ball. */
+  private firstPerson(cam: THREE.PerspectiveCamera, i: 0 | 1, game: VolleyGame, v: Viewer, dt: number): void {
+    const p = game.teams[v.side][v.who];
+    const g = sideSign(v.side); // side 0 stands at +z and faces −z
+    const sl = this.slots.find((x) => x.side === v.side && x.who === v.who)!;
+    _want.set(p.x, EYE_Y + this.jump(game, sl, p), p.z + g * EYE_BACK);
+    // Look downcourt, turning toward the ball while it's in front of us (blending directions, so a ball arriving
+    // at our side stays in frame). A ball behind us (our own serve toss) doesn't spin the head round.
+    _look.set(p.x * 0.4 - _want.x, 0.8 - _want.y, p.z - g * 9 - _want.z).normalize();
+    const b = game.ball.p;
+    _fwd.set(b.x - _want.x, b.y - _want.y, b.z - _want.z);
+    const ahead = -_fwd.z * g;
+    if (game.phase !== 'serve' && ahead > 0.25) {
+      const near = Math.min(1, 4 / Math.max(_fwd.length(), 0.1));
+      _look.lerp(_fwd.normalize(), 0.35 + 0.3 * near).normalize();
+    }
+    // Our own touch coming up: keep its contact point (and the timing rings there) in view too.
+    const c = game.contact;
+    if (c && !c.done && c.side === v.side && c.who === v.who && c.kind !== 'serve') {
+      _fwd.set(c.p.x - _want.x, c.p.y - _want.y, c.p.z - _want.z).normalize();
+      _look.lerp(_fwd, 0.55).normalize();
+    }
+    _look.multiplyScalar(6).add(_want);
+    const f = this.fp[i]!;
+    if (f.fresh) {
+      f.pos.copy(_want);
+      f.look.copy(_look);
+      f.fresh = false;
+    }
+    f.pos.lerp(_want, 1 - Math.exp(-dt * 12));
+    f.look.lerp(_look, 1 - Math.exp(-dt * 5));
+    cam.position.copy(f.pos);
+    this.applyShake(cam);
+    cam.lookAt(f.look);
+  }
+
+  private applyShake(cam: THREE.PerspectiveCamera): void {
+    const dur = 0.06 * this.shakeHits;
+    if (this.shakeT >= dur) return;
+    const decay = 1 - this.shakeT / dur;
+    const dir = Math.floor((this.shakeT / dur) * this.shakeHits) % 2 ? -1 : 1;
+    cam.position.x += dir * this.shakeAmp * 0.4 * decay;
+    cam.position.y += -dir * this.shakeAmp * 0.25 * decay;
+  }
+
   private updateCamera(game: VolleyGame, dt: number): void {
+    if (this.viewers) {
+      this.shakeT += dt;
+      this.firstPerson(this.camera, 0, game, this.viewers[0], dt);
+      this.firstPerson(this.camera2, 1, game, this.viewers[1], dt);
+      return;
+    }
     const me = game.teams[0][0];
     if (this.view === 'side') {
       _want.set(-17, 6.5, 0);

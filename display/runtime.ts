@@ -1,8 +1,8 @@
 // Owns the renderer, the world, the input sources and the current Game; runs the frame loop and
 // the screen flow (pairing → calibrate → menu → setup → match → results).
 import * as THREE from 'three';
-import { Game, type GameEvent, type GameSettings, type MachineSettings } from '../engine/game.ts';
-import { VolleyGame } from '../engine/volley/game.ts';
+import { Game, type GameEvent, type GameSettings, type HitNote, type MachineSettings } from '../engine/game.ts';
+import { type VContact, VolleyGame } from '../engine/volley/game.ts';
 import { applyNet, encodeNet, mirrorScore } from '../engine/net.ts';
 import { HALF_W, type Side, other } from '../engine/physics.ts';
 import type { PointReason } from '../engine/referee.ts';
@@ -73,6 +73,8 @@ export class Runtime {
   private swingTap: ((s: Swing) => void) | null = null;
   /** Showed the "jump to spike" tip this match. */
   private jumpHinted = false;
+  /** Volleyball: a short call-out per player after a touch ("Wrong side!", "CROSS!"), shown in place of the cue. */
+  private notes: [{ text: string; until: number } | null, { text: string; until: number } | null] = [null, null];
   /** The ball already hit the deck this point (one floor sound per point). */
   private floorPlayed = false;
   private prevPhase = '';
@@ -394,8 +396,12 @@ export class Runtime {
     this.hudSig = '';
     this.oohDone = false;
     this.jumpHinted = false;
-    store.set({ mode: 'match', local2p, coop, cue: null, opponent: local2p ? P2 : MARLO });
+    // Volleyball with two players on this laptop: split screen, each player in first person.
+    const split = this.sport === 'volley' && s.players === 2;
+    store.set({ mode: 'match', local2p, coop, split, cue: null, cue2: null, opponent: local2p ? P2 : MARLO });
     this.world.setView(local2p ? 'side' : 'behind');
+    if (this.game instanceof VolleyGame) this.vworld.setSplit(split ? [{ side: 0, who: 0 }, coop ? { side: 0, who: 1 } : { side: 1, who: 0 }] : null);
+    this.notes = [null, null];
     this.world.setPractice(false);
     this.applyLooks();
   }
@@ -456,8 +462,9 @@ export class Runtime {
 
   quitToMenu(): void {
     if (this.isVersus) return this.leaveVersusMatch();
-    store.set({ local2p: false, coop: false, cue: null, opponent: MARLO });
+    store.set({ local2p: false, coop: false, split: false, cue: null, cue2: null, opponent: MARLO });
     this.tt.setView('behind');
+    this.volleyWorld?.setSplit(null);
     this.volleyWorld?.setView('behind');
     if (this.game.isPractice) this.restoreSport();
     this.attract = true;
@@ -494,7 +501,8 @@ export class Runtime {
     }
     else this.tt.sync(this.game, q, dt, farQ);
     if (!Runtime.OPAQUE.has(screen)) {
-      this.renderer.render(this.world.scene, this.world.camera);
+      if (this.world instanceof VolleyWorld) this.world.renderTo(this.renderer);
+      else this.renderer.render(this.world.scene, this.world.camera);
       this.adaptResolution(dt);
     }
     if (sfx.ready) sfx.startAmbience();
@@ -527,17 +535,60 @@ export class Runtime {
     this.renderer.setSize(c.clientWidth, c.clientHeight, false);
   }
 
-  /** Volleyball HUD cue for a human attack: "Jump!" in the run-up, then "Spike!" at the moment to swing. */
+/** Which local player (0 = phone 1, 1 = phone 2) controls side/who, if any. */
+  private playerOf(side: Side, who: 0 | 1): 0 | 1 | null {
+    if (side === 0 && who === 0) return 0;
+    const p2 = this.slot(1);
+    return p2 && p2.side === side && p2.who === who ? 1 : null;
+  }
+
+  /**
+   * Volleyball HUD cues, one per player (split screen shows each in its own half):
+   * receive → "◀ Left" / "Right ▶" then "Bump!"; set → "Set!"; attack → "Hands up!" (jump) then "Spike!".
+   */
   private updateCue(g: VolleyGame): void {
+    const cues: [string | null, string | null] = [null, null];
     const c = g.contact;
-    let cue: string | null = null;
-    if (store.get().screen === 'playing' && c && !c.done && c.kind === 'attack' && g.isHuman(c.side, c.who)) {
-      const msLeft = ((c.t - g.simTime) / this.cfg.volley.gameSpeed) * 1000;
-      const who = store.get().local2p ? `P${c.side + 1}: ` : '';
-      if (g.jumpRequired() && msLeft > 160 && msLeft < 750 && !g.hasJumped(c.side)) cue = `${who}Jump!${store.get().usingPhone ? '' : ' (J)'}`;
-      else if (msLeft <= 160 && msLeft > -120) cue = `${who}Spike!`;
+    if (store.get().screen === 'playing' && c && !c.done && g.isHuman(c.side, c.who)) {
+      const p = this.playerOf(c.side, c.who);
+      if (p !== null) cues[p] = this.cueText(g, c, p);
     }
-    if (cue !== store.get().cue) store.set({ cue });
+    const now = performance.now();
+    for (const p of [0, 1] as const) {
+      const n = this.notes[p];
+      if (n && now < n.until) cues[p] = n.text;
+    }
+    const st = store.get();
+    // One shared screen (not split): prefix player 2's cue so it's clear whose it is.
+    const cue = cues[0] ?? (!st.split && cues[1] ? `P2: ${cues[1]}` : null);
+    const cue2 = st.split ? cues[1] : null;
+    if (cue !== st.cue || cue2 !== st.cue2) store.set({ cue, cue2 });
+  }
+
+  private cueText(g: VolleyGame, c: VContact, player: 0 | 1): string | null {
+    const msLeft = ((c.t - g.simTime) / this.cfg.volley.gameSpeed) * 1000;
+    const now = msLeft <= 170 && msLeft > -120;
+    if (c.kind === 'dig') {
+      const left = c.reach === -1;
+      if (now) return left ? '◀ Bump!' : 'Bump! ▶';
+      return msLeft < 1100 ? (left ? '◀ Left' : 'Right ▶') : null;
+    }
+    if (c.kind === 'set') return now ? 'Set!' : null;
+    if (c.kind === 'attack') {
+      const phone = player === 0 ? this.phoneReady : this.phone2Ready;
+      if (g.jumpRequired() && !now && msLeft > 0 && msLeft < 1500 && !g.hasJumped(c.side)) return phone ? 'Hands up!' : 'Jump! (J)';
+      return now ? 'Spike!' : null;
+    }
+    return null;
+  }
+
+  /** A touch's call-out for the player who made it. */
+  private noteHit(side: Side, who: 0 | 1, note: HitNote | undefined): void {
+    if (!note || !(this.game instanceof VolleyGame) || !this.game.isHuman(side, who)) return;
+    const p = this.playerOf(side, who);
+    if (p === null) return;
+    const text = { 'wrong-side': 'Wrong side!', 'no-reach': 'Reach to the side!', 'wide-pass': 'Wide pass!', line: 'LINE!', cross: 'CROSS!' }[note];
+    this.notes[p] = { text, until: performance.now() + 850 };
   }
 
   /** "You"/the opponent, or Player 1/Player 2 in local two-player. */
@@ -673,13 +724,14 @@ export class Runtime {
     const st = [...stats] as typeof stats;
     st[e.side] = { ...st[e.side], fastest: Math.max(st[e.side].fastest, kmh) };
     store.set({ stats: st });
+    this.noteHit(e.side, e.who ?? 0, e.note);
     // Feedback goes to whoever hit it: you, or player 2 in local two-player. The AI setter's sets get none.
     const coopSet = store.get().coop && e.side === 0 && e.who === 1;
     const hitter = coopSet ? this.host2 : e.side === 0 ? this.host : store.get().local2p ? this.host2 : null;
     if (!hitter || (e.touch === 'set' && !coopSet)) return;
     if (e.standing && !this.jumpHinted) {
       this.jumpHinted = true;
-      store.toast(store.get().usingPhone ? 'Jump as you swing for a full-power spike!' : 'Press J just before you swing to jump and spike', '↑', 'warn');
+      store.toast(store.get().usingPhone ? 'Raise your phone overhead (hands up) before you swing down for a full-power spike!' : 'Press J just before you swing to jump and spike', '↑', 'warn');
     }
     // Digs and tips are always 'nice'; a standing spike (no jump) can't be a SMASH.
     const raw = e.touch === 'dig' || e.touch === 'tip' ? 'nice' : hitTier(kmh, e.offsetMs);

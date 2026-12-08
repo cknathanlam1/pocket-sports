@@ -13,7 +13,7 @@ export type PhoneMsg =
   /** Raw device orientation (device → earth), ~60 Hz, lossy channel. w = current |ω| (deg/s) for the dev graph. */
   | { k: 'o'; t: number; q: Quat; w?: number }
   /** Swing, stamped at its peak (M3). */
-  | { k: 's'; t: number; peak: number; face: number; path: number; roll: number }
+  | { k: 's'; t: number; peak: number; face: number; path: number; roll: number; yaw?: number; tilt?: number; sweep?: number }
   | { k: 'tap'; t: number }
   /** Jump (take-off), phone clock: needed to spike in volleyball. */
   | { k: 'j'; t: number }

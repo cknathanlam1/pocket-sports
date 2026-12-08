@@ -63,7 +63,7 @@ export class PhoneInput implements PaddleInput {
         this.jumps.emit(this.toLocal(m.t));
         break;
       case 's': {
-        const sw = { t: this.toLocal(m.t), peak: m.peak, face: m.face, path: m.path, roll: m.roll };
+        const sw = { t: this.toLocal(m.t), peak: m.peak, face: m.face, path: m.path, roll: m.roll, yaw: m.yaw, tilt: m.tilt, sweep: m.sweep };
         this.swingHistory.push({ ...sw, arrived: performance.now() });
         while (this.swingHistory.length > 20) this.swingHistory.shift();
         this.swings.emit(sw);

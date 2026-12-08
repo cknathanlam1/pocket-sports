@@ -91,6 +91,9 @@ export class MouseInput implements PaddleInput {
       face: this.face(),
       path: this.axis('w', 's') * SPIN_RATE,
       roll: this.axis('d', 'a') * SPIN_RATE,
+      // Volleyball receive: mouse on the left/right of the screen = that side of the body; A/D angles the pass.
+      yaw: (this.nx - 0.5) * 1.0,
+      tilt: this.axis('d', 'a') * 0.4,
     });
   }
 
