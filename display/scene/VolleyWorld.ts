@@ -36,6 +36,30 @@ const _fwd = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const REST_R = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.4));
+const _swing = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Phone pose (relative to calibration, player's frame: x right, y up, −z forward) → rotation for a hanging arm.
+ * The phone's top points up but the arm hangs down, so copying the rotation would move the hand the opposite
+ * way. Mirror it through the horizontal plane instead, so the hand follows the phone's top: (x, y, z, w) →
+ * (−x, y, −z, w). Turning the phone toward a side (its heading, as in the receive) also swings the arm out to that side.
+ */
+export function armFromPhone(q: readonly [number, number, number, number], out: THREE.Quaternion): THREE.Quaternion {
+  _q.set(-q[0], q[1], -q[2], q[3]);
+  // Heading: the phone's back when upright, its top when held flat (same as the swing features on the phone).
+  const back = _v.set(0, 0, -1).applyQuaternion(_q.set(q[0], q[1], q[2], q[3]));
+  const top = _v2.set(0, 1, 0).applyQuaternion(_q);
+  const hb = Math.hypot(back.x, back.z);
+  const hx = back.x + top.x * (1 - hb);
+  const hz = back.z + top.z * (1 - hb);
+  const yaw = Math.hypot(hx, hz) < 0.2 ? 0 : Math.atan2(hx, -hz);
+  _swing.setFromAxisAngle(Z_AXIS, THREE.MathUtils.clamp(yaw, -1.2, 1.2));
+  _q.set(-q[0], q[1], -q[2], q[3]);
+  return out.copy(_swing).multiply(_q);
+}
 
 /** Which avatar each [side][who] is, and whether it's a side's main player. */
 interface Slot {
@@ -382,8 +406,7 @@ export class VolleyWorld {
       a.armL.rotation.set(0, 0, 0.25);
       if (q) {
         // The phone is the hand: the right arm mirrors its tilt between touches.
-        _q.set(q[0], q[1], q[2], q[3]);
-        a.armR.quaternion.copy(_q).multiply(REST_R);
+        armFromPhone(q, a.armR.quaternion).multiply(REST_R);
       } else a.armR.rotation.set(0, 0, -0.4);
     }
   }
