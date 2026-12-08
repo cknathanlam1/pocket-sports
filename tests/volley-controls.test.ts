@@ -132,35 +132,33 @@ describe('volleyball receive: body side and phone angle', () => {
   });
 });
 
-describe('volleyball attack: hands up to jump, then line, cross or tip', () => {
-  const attack = (feat: Partial<SwingFeatures>, raise = true) => {
+describe('volleyball attack: optional jump for power, then line, cross or tip', () => {
+  const attack = (feat: Partial<SwingFeatures>, jump = true) => {
     const g = volley();
-    let raised = false;
+    let jumped = false;
     const { hit } = playUntil(
       g,
       'attack',
       () => ({ peak: 1450, face: 0, path: -300, roll: 0, yaw: 0, tilt: 0, sweep: 0.1, ...feat }),
       (gg) => {
         const c = gg.contact;
-        // Hands up ~0.6 s before the attack is due.
-        if (raise && !raised && c && c.kind === 'attack' && c.side === 0 && gg.simTime >= c.t - 0.6 * defaultConfig.volley.gameSpeed) {
-          raised = true;
-          expect(gg.swing(0, 0, { peak: 700, face: 0, path: 450, roll: 0, yaw: 0, tilt: 0, sweep: 0 }).result).toBe('none');
+        // Take off (phone accelerometer) ~0.4 s before the attack is due.
+        if (jump && !jumped && c && c.kind === 'attack' && c.side === 0 && gg.simTime >= c.t - 0.4 * defaultConfig.volley.gameSpeed) {
+          jumped = true;
+          gg.jump(0, 0);
         }
       },
     );
     return { hit, g };
   };
 
-  it('raising the hands counts as the jump: a full-power spike', () => {
-    const { hit } = attack({});
-    expect(hit?.touch).toBe('spike');
-    expect(hit?.standing).toBe(false);
-  });
-
-  it('no hands up: a capped standing spike', () => {
-    const { hit } = attack({}, false);
-    expect(hit?.standing).toBe(true);
+  it('a jump adds power; without one the spike is still playable', () => {
+    const jumped = attack({});
+    const standing = attack({}, false);
+    expect(jumped.hit?.standing).toBe(false);
+    expect(standing.hit?.standing).toBe(true);
+    expect(jumped.hit!.speed).toBeGreaterThan(standing.hit!.speed * 1.15);
+    expect(standing.hit!.speed * 3.6).toBeGreaterThan(60); // km/h: still a real spike
   });
 
   it('straight down goes down the line, across the body goes cross-court', () => {

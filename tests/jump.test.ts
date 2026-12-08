@@ -71,19 +71,36 @@ function firstSpike(g: VolleyGame, jump: boolean): Extract<GameEvent, { type: 'h
   return undefined;
 }
 
-describe('volleyball spikes need a jump', () => {
-  it('a jumping spike is a full-power smash; the same swing standing is capped', () => {
+describe('volleyball jumping is optional and adds power', () => {
+  it('a jumping spike is faster; the same swing standing still works', () => {
     const jumped = firstSpike(volley(), true)!;
     const standing = firstSpike(volley(), false)!;
     expect(jumped.standing).toBe(false);
     expect(standing.standing).toBe(true);
     expect(jumped.speed * 3.6).toBeGreaterThan(70); // km/h
-    expect(standing.speed).toBeLessThan(jumped.speed * 0.75);
+    expect(jumped.speed).toBeCloseTo(standing.speed * defaultConfig.volley.jumpBoost, 0);
   });
 
   it('on Easy assist the jump is automatic', () => {
     const e = firstSpike(volley({ assist: 'easy' }), false)!;
     expect(e.standing).toBe(false);
+  });
+
+  it('a jump before the serve swing is a faster jump serve', () => {
+    const serve = (jump: boolean) => {
+      const g = volley({ initialServer: 0 });
+      g.update(0.1);
+      g.toss(0);
+      const c = g.contact!;
+      while (g.simTime < c.t) g.update(1 / 240);
+      if (jump) g.jump(0, 0.3);
+      g.swing(0, 0, { peak: 1400, face: 0, path: 0, roll: 0 });
+      return g.drainEvents().find((e): e is Extract<GameEvent, { type: 'hit' }> => e.type === 'hit')!;
+    };
+    const plain = serve(false);
+    const jumped = serve(true);
+    expect(jumped.note).toBe('jump-serve');
+    expect(jumped.speed).toBeGreaterThan(plain.speed * 1.15);
   });
 });
 

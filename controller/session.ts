@@ -169,7 +169,10 @@ export class PhoneSession {
     }
     if (ev.k === 'm' && ev.a) {
       const jumpT = this.jumps.push(ev.t, ev.a);
-      if (jumpT !== null) this.link.send({ k: 'j', t: jumpT });
+      if (jumpT !== null) {
+        this.link.send({ k: 'j', t: jumpT });
+        vibrate(15); // feel that the jump registered
+      }
     }
     if (swing) {
       // Swings go on the reliable channel, stamped at the peak in the phone clock.

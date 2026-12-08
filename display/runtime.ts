@@ -255,6 +255,8 @@ export class Runtime {
     const slot = this.slot(player);
     if (!slot || slot.who !== 0 || store.get().screen !== 'playing' || !(this.game instanceof VolleyGame)) return;
     this.game.jump(slot.side, (performance.now() - t) / 1000);
+    // Confirm the sensor saw it (shown briefly in that player's cue spot).
+    if (this.notes[player] === null || performance.now() > this.notes[player]!.until) this.notes[player] = { text: 'JUMP ↑', until: performance.now() + 450 };
   }
 
   /** Space or phone tap: toss in a match. From the phone a tap also drives the menus. */
@@ -549,9 +551,13 @@ export class Runtime {
   private updateCue(g: VolleyGame): void {
     const cues: [string | null, string | null] = [null, null];
     const c = g.contact;
-    if (store.get().screen === 'playing' && c && !c.done && g.isHuman(c.side, c.who)) {
-      const p = this.playerOf(c.side, c.who);
-      if (p !== null) cues[p] = this.cueText(g, c, p);
+    if (store.get().screen === 'playing') {
+      // Your own touch, or (at the net) the moment to block the other team's attack.
+      for (const k of [c && !c.done && g.isHuman(c.side, c.who) ? c : null, g.blockCue]) {
+        if (!k) continue;
+        const p = this.playerOf(k.side, k.who);
+        if (p !== null && cues[p] === null) cues[p] = this.cueText(g, k, p);
+      }
     }
     const now = performance.now();
     for (const p of [0, 1] as const) {
@@ -574,10 +580,12 @@ export class Runtime {
       return msLeft < 1100 ? (left ? '◀ Left' : 'Right ▶') : null;
     }
     if (c.kind === 'set') return now ? 'Set!' : null;
-    if (c.kind === 'attack') {
+    if (c.kind === 'block') return now ? 'BLOCK! ↑' : msLeft < 1200 ? 'Ready to block…' : null;
+    if (c.kind === 'attack' || c.kind === 'serve') {
+      // Jumping is optional: a reminder that a jump adds power, then the moment to hit.
       const phone = player === 0 ? this.phoneReady : this.phone2Ready;
-      if (g.jumpRequired() && !now && msLeft > 0 && msLeft < 1500 && !g.hasJumped(c.side)) return phone ? 'Hands up!' : 'Jump! (J)';
-      return now ? 'Spike!' : null;
+      if (now) return c.kind === 'attack' ? 'Spike!' : 'Serve!';
+      if (!g.autoJump() && c.who === 0 && msLeft > 0 && msLeft < 900 && !g.hasJumped(c.side)) return phone ? 'Jump for power!' : 'Jump for power! (J)';
     }
     return null;
   }
@@ -587,8 +595,17 @@ export class Runtime {
     if (!note || !(this.game instanceof VolleyGame) || !this.game.isHuman(side, who)) return;
     const p = this.playerOf(side, who);
     if (p === null) return;
-    const text = { 'wrong-side': 'Wrong side!', 'no-reach': 'Reach to the side!', 'wide-pass': 'Wide pass!', line: 'LINE!', cross: 'CROSS!' }[note];
-    this.notes[p] = { text, until: performance.now() + 850 };
+    const text: Record<HitNote, string> = {
+      'wrong-side': 'Wrong side!',
+      'no-reach': 'Reach to the side!',
+      'wide-pass': 'Wide pass!',
+      line: 'LINE!',
+      cross: 'CROSS!',
+      stuff: 'STUFF BLOCK!',
+      'block-touch': 'Block touch!',
+      'jump-serve': 'JUMP SERVE!',
+    };
+    this.notes[p] = { text: text[note], until: performance.now() + 850 };
   }
 
   /** "You"/the opponent, or Player 1/Player 2 in local two-player. */
@@ -725,17 +742,20 @@ export class Runtime {
     st[e.side] = { ...st[e.side], fastest: Math.max(st[e.side].fastest, kmh) };
     store.set({ stats: st });
     this.noteHit(e.side, e.who ?? 0, e.note);
-    // Feedback goes to whoever hit it: you, or player 2 in local two-player. The AI setter's sets get none.
-    const coopSet = store.get().coop && e.side === 0 && e.who === 1;
-    const hitter = coopSet ? this.host2 : e.side === 0 ? this.host : store.get().local2p ? this.host2 : null;
-    if (!hitter || (e.touch === 'set' && !coopSet)) return;
+    // Feedback goes to whoever hit it: you, or player 2 on this laptop. AI teammates' touches get none.
+    let hitter: PhoneHost | null;
+    if (this.game instanceof VolleyGame) {
+      const p = this.game.isHuman(e.side, e.who ?? 0) ? this.playerOf(e.side, e.who ?? 0) : null;
+      hitter = p === 0 ? this.host : p === 1 ? (this.host2 ?? null) : null;
+    } else hitter = e.side === 0 ? this.host : store.get().local2p ? (this.host2 ?? null) : null;
+    if (!hitter) return;
     if (e.standing && !this.jumpHinted) {
       this.jumpHinted = true;
-      store.toast(store.get().usingPhone ? 'Raise your phone overhead (hands up) before you swing down for a full-power spike!' : 'Press J just before you swing to jump and spike', '↑', 'warn');
+      store.toast(store.get().usingPhone ? 'Jump as you spike or serve for extra power!' : 'Press J just before you swing for extra power', '↑', 'warn');
     }
-    // Digs and tips are always 'nice'; a standing spike (no jump) can't be a SMASH.
-    const raw = e.touch === 'dig' || e.touch === 'tip' ? 'nice' : hitTier(kmh, e.offsetMs);
-    const tier = e.standing && raw === 'smash' ? 'great' : raw;
+    // Digs, sets, tips and block touches are 'nice'; a stuff block is 'great'.
+    const tier =
+      e.touch === 'block' ? (e.note === 'stuff' ? 'great' : 'nice') : e.touch === 'dig' || e.touch === 'tip' || e.touch === 'set' ? 'nice' : hitTier(kmh, e.offsetMs);
     const fx = TIER_FX[tier];
     this.world.spark(b.x, b.y, b.z, tier !== 'nice');
     // Hit-stop freezes our sim; online that would put this laptop behind the other one, so skip it.

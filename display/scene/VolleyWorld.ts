@@ -391,6 +391,10 @@ export class VolleyWorld {
       a.body.rotation.x = 0.3;
       a.armL.rotation.set(-1.3, 0, -0.25);
       a.armR.rotation.set(-1.3, 0, 0.25);
+    } else if (act === 'block') {
+      // Both hands straight up over the net.
+      a.armL.rotation.set(-0.25, 0, 3.0);
+      a.armR.rotation.set(-0.25, 0, -3.0);
     } else if (act === 'set') {
       a.armL.rotation.set(0, 0, 2.7);
       a.armR.rotation.set(0, 0, -2.7);
@@ -413,8 +417,10 @@ export class VolleyWorld {
 
   /** Timing circle for the next touch a person plays: shrinks onto the target ring at the moment to swing. */
   private syncCue(game: VolleyGame): void {
-    const c = game.contact;
-    const live = (game.phase === 'toss' || game.phase === 'rally') && c !== null && !c.done && game.isHuman(c.side, c.who);
+    // A person's own touch, or else the moment a blocker at the net should go up.
+    const own = game.contact;
+    const c = own && !own.done && game.isHuman(own.side, own.who) ? own : game.blockCue;
+    const live = (game.phase === 'toss' || game.phase === 'rally') && c !== null && !c.done;
     const lead = game.cfg.volley.timingRingSec;
     const left = live ? (c.t - game.simTime) / game.cfg.volley.gameSpeed : Infinity; // real seconds to contact
     const show = live && left < lead && left > -0.15;
@@ -460,7 +466,7 @@ export class VolleyWorld {
     const c = game.contact;
     let centre: number | null = null;
     if (c && !c.done && c.side === sl.side && c.who === sl.who && (c.kind === 'attack' || c.kind === 'serve')) centre = c.t;
-    else if (p.action === 'spike' || p.action === 'tip' || p.action === 'serve') centre = p.actionAt;
+    else if (p.action === 'spike' || p.action === 'tip' || p.action === 'serve' || p.action === 'block') centre = p.actionAt;
     if (centre === null) return 0;
     const u = (game.simTime - centre) / JUMP_T + 0.5; // 0 → take-off, 1 → landing
     return u > 0 && u < 1 ? Math.sin(u * Math.PI) * JUMP_H : 0;

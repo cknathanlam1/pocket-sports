@@ -281,7 +281,7 @@ export class Sfx {
   }
 
   /** Volleyball contact: forearm thump (dig), soft double pat (set), loud palm slap (spike/serve), light pat (tip). */
-  volleyHit(touch: 'serve' | 'dig' | 'set' | 'spike' | 'tip', kmh: number, pan: Pan): void {
+  volleyHit(touch: 'serve' | 'dig' | 'set' | 'spike' | 'tip' | 'block', kmh: number, pan: Pan): void {
     const k = Math.max(0, Math.min(1, (kmh - 20) / 60));
     if (touch === 'dig') {
       this.tone(150, 0.12, 0.4, { pan, glide: 0.7 });
@@ -292,6 +292,11 @@ export class Sfx {
       this.tone(260, 0.06, 0.12, { pan, at: t });
     } else if (touch === 'tip') {
       this.noise(0.04, 0.12, { type: 'bandpass', freq: 1200, q: 1 }, { pan });
+    } else if (touch === 'block') {
+      // Two palms meeting the ball: a hard double slap and a low thud.
+      const t = this.ctx?.currentTime ?? 0;
+      for (const dt of [0, 0.012]) this.noise(0.05, 0.3, { type: 'bandpass', freq: 1600, q: 0.8 }, { pan, at: t + dt });
+      this.tone(110, 0.1, 0.35, { pan, at: t, glide: 0.6 });
     } else {
       // Spike / serve: hand slap, louder and brighter with power, plus a body thump.
       this.noise(0.07, 0.35 + 0.45 * k, { type: 'bandpass', freq: 1400 + 900 * k, q: 0.7 }, { pan });

@@ -5,7 +5,7 @@ import type { FinalVerdict, NetOut } from './game.ts';
 import type { Ball, Side } from './physics.ts';
 import type { Score } from './rules.ts';
 
-type Touch = 'serve' | 'dig' | 'set' | 'spike' | 'tip';
+type Touch = 'serve' | 'dig' | 'set' | 'spike' | 'tip' | 'block';
 
 /** What the wire format needs from a game: table tennis `Game` and `VolleyGame` both provide it. */
 export interface NetGame {

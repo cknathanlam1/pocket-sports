@@ -21,7 +21,7 @@ import { type ShotError, type SwingFeatures, type TimingClass, classifyTiming, h
 import { type V3, clamp, len, v3 } from './vec.ts';
 
 /** Volleyball feedback on a human touch (for HUD hints). */
-export type HitNote = 'wrong-side' | 'no-reach' | 'wide-pass' | 'line' | 'cross';
+export type HitNote = 'wrong-side' | 'no-reach' | 'wide-pass' | 'line' | 'cross' | 'stuff' | 'block-touch' | 'jump-serve';
 
 /** 'remote': the other laptop in an online match. Its hits arrive as network events (remoteHit/remoteToss). */
 export type Controller = 'human' | 'cpu' | 'machine' | 'remote';
@@ -36,7 +36,7 @@ export type FinalVerdict = Exclude<Verdict, { kind: 'continue' }>;
 export type NetOut =
   | { k: 'toss'; t: number }
   /** touch/who: volleyball only (which contact, main player or setter). */
-  | { k: 'hit'; t: number; ball: Ball; serve: boolean; touch?: 'serve' | 'dig' | 'set' | 'spike' | 'tip'; who?: 0 | 1 }
+  | { k: 'hit'; t: number; ball: Ball; serve: boolean; touch?: 'serve' | 'dig' | 'set' | 'spike' | 'tip' | 'block'; who?: 0 | 1 }
   /** Host only: a ruling, plus the score just before it so the guest applies it to an identical score. */
   | { k: 'verdict'; v: FinalVerdict; pre: Score };
 
@@ -73,7 +73,7 @@ export interface GameSettings {
 
 export type GameEvent =
   /** touch: volleyball only (which kind of contact), for sounds and animation. */
-  | { type: 'hit'; side: Side; speed: number; strength: number; serve: boolean; offsetMs?: number; timing?: TimingClass; touch?: 'serve' | 'dig' | 'set' | 'spike' | 'tip'; who?: 0 | 1; standing?: boolean; note?: HitNote }
+  | { type: 'hit'; side: Side; speed: number; strength: number; serve: boolean; offsetMs?: number; timing?: TimingClass; touch?: 'serve' | 'dig' | 'set' | 'spike' | 'tip' | 'block'; who?: 0 | 1; standing?: boolean; note?: HitNote }
   | { type: 'whiff'; side: Side; offsetMs?: number; reason: 'timing' | 'reach' | 'no-ball' }
   | { type: 'toss'; side: Side }
   | { type: 'bounce'; side: Side; speed: number }

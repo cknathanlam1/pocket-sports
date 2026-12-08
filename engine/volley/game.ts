@@ -13,14 +13,15 @@ import { type SwingFeatures, type TimingClass, classifyTiming } from '../shot.ts
 import { type V3, clamp, len, v3 } from '../vec.ts';
 import { driveTo, flight, isIn, lobTo, stepVolley, untilDescending, type VolleyEvent } from './physics.ts';
 
-export type TouchKind = 'serve' | 'dig' | 'set' | 'spike' | 'tip';
+export type TouchKind = 'serve' | 'dig' | 'set' | 'spike' | 'tip' | 'block';
 
 /** The next planned touch: who plays the ball, where, and when (sim time). */
 export interface VContact {
   side: Side;
   /** 0 = main player (human or CPU), 1 = the AI setter. */
   who: 0 | 1;
-  kind: 'serve' | 'dig' | 'set' | 'attack';
+  /** 'block': only from `blockCue` (the moment a blocker should jump), never the planned contact. */
+  kind: 'serve' | 'dig' | 'set' | 'attack' | 'block';
   t: number;
   p: V3;
   from: number;
@@ -85,6 +86,12 @@ export class VolleyGame {
   private netBlocked = false;
   /** Sim time each side's main player last jumped (phone accelerometer or J key). */
   private jumpAt: [number, number] = [-Infinity, -Infinity];
+  /** Side's main player is at the net to block (their team attacked last), human players only. */
+  private blocker: [boolean, boolean] = [false, false];
+  /** A block jump made before the other team's attack was hit (sim time). */
+  private blockAt: [number | null, number | null] = [null, null];
+  /** The attack in flight toward a blocker: where and when it crosses the net, and the block jump if any. */
+  private attackX: { side: Side; tCross: number; x: number; y: number; blockAt: number | null; resolved: boolean } | null = null;
   /** Set by the last human attack: it was a standing hit (no jump). */
   private standing = false;
   /** Feedback note for the next hit event. */
@@ -189,6 +196,7 @@ export class VolleyGame {
       this.record(this.simTime);
       if (e) this.onBallEvent(e);
     }
+    this.checkBlock();
     this.runAi();
     this.movePlayers(this.dt);
   }
@@ -305,6 +313,9 @@ export class VolleyGame {
     this.contact = null;
     this.ring = [];
     this.pending = null;
+    this.blocker = [false, false];
+    this.blockAt = [null, null];
+    this.attackX = null;
     this.rallyShots = 0;
     this.lastTouch = null;
     this.netBlocked = false;
@@ -353,9 +364,9 @@ export class VolleyGame {
     return who === 0 ? this.settings.controllers[side] === 'human' : !!this.settings.humanSetter?.[side];
   }
 
-  /** Spikes need a jump (except on Easy assist, where it's automatic). */
-  jumpRequired(): boolean {
-    return this.settings.assist !== 'easy';
+  /** Easy assist jumps automatically (full jump power on every spike and serve). */
+  autoJump(): boolean {
+    return this.settings.assist === 'easy';
   }
 
   /** Jumped within the spike window, counting back from now (for the HUD cue). */
@@ -363,10 +374,102 @@ export class VolleyGame {
     return ((this.simTime - this.jumpAt[side]) / this.v.gameSpeed) * 1000 <= this.v.jumpLeadMaxMs;
   }
 
-  /** The main player of `side` jumped `ageReal` seconds ago. */
+  /** The main player of `side` jumped `ageReal` seconds ago: a block if they're at the net, else power for the next hit. */
   jump(side: Side, ageReal: number): void {
     if (!this.isHuman(side, 0)) return;
-    this.jumpAt[side] = this.simTime - Math.max(ageReal, 0) * this.v.gameSpeed;
+    const t = Math.max(this.simTime - Math.max(ageReal, 0) * this.v.gameSpeed, this.ring[0]?.t ?? this.simTime);
+    this.jumpAt[side] = t;
+    this.tryBlock(side, t);
+  }
+
+  // ───────────────────────── Blocking ─────────────────────────
+
+  /** Is `side`'s main player at the net while the other team has the ball? */
+  private blocking(side: Side): boolean {
+    return this.blocker[side] && this.isHuman(side, 0) && this.phase === 'rally' && this.lastTouch === other(side);
+  }
+
+  /** The moment a blocker should go up (for the timing circle and HUD), as a pseudo contact. */
+  get blockCue(): VContact | null {
+    const ax = this.attackX;
+    if (ax && !ax.resolved && this.blocking(other(ax.side)))
+      return { side: other(ax.side), who: 0, kind: 'block', t: ax.tCross, p: v3(ax.x, ax.y, 0), from: ax.tCross, done: false };
+    const c = this.contact;
+    if (c && !c.done && c.kind === 'attack' && this.blocking(other(c.side)))
+      return { side: other(c.side), who: 0, kind: 'block', t: c.t + 0.1 * this.v.gameSpeed, p: v3(c.p.x, this.v.netHeight + 0.5, 0), from: c.t, done: false };
+    return null;
+  }
+
+  /** A block attempt (jump, hands up or any swing) by `side`'s blocker at sim time t. False if they aren't blocking. */
+  private tryBlock(side: Side, t: number): boolean {
+    if (!this.blocking(side)) return false;
+    const main = this.teams[side][0];
+    main.action = 'block';
+    main.actionAt = t;
+    const ax = this.attackX;
+    if (ax && !ax.resolved && ax.side !== side) {
+      if (this.simTime >= ax.tCross) this.resolveBlock(ax, t); // the input arrived after the crossing: rewind to it
+      else ax.blockAt = t;
+    } else this.blockAt[side] = t;
+    return true;
+  }
+
+  /** At the net crossing: resolve a block made in time, or give up once the window has passed. */
+  private checkBlock(): void {
+    const ax = this.attackX;
+    if (!ax || ax.resolved || this.simTime < ax.tCross) return;
+    if (ax.blockAt !== null) return this.resolveBlock(ax, ax.blockAt);
+    if (this.simTime > ax.tCross + ((this.blockWindowMs() * this.cfg.shot.borderlineFactor) / 1000) * this.v.gameSpeed) ax.resolved = true;
+  }
+
+  private blockWindowMs(): number {
+    return this.cfg.assist[this.settings.assist].timingWindowMs * this.v.windowScale;
+  }
+
+  /** Timing vs the crossing → stuff (straight back down on their side), a soft touch up on ours, or nothing. */
+  private resolveBlock(ax: NonNullable<VolleyGame['attackX']>, tBlock: number): void {
+    ax.resolved = true;
+    const b = other(ax.side);
+    const v = this.v;
+    const offsetMs = ((tBlock - ax.tCross) / v.gameSpeed) * 1000;
+    const timing = classifyTiming(offsetMs, this.blockWindowMs(), this.cfg);
+    if (timing === 'miss') {
+      this.events.push({ type: 'whiff', side: b, offsetMs, reason: 'timing' });
+      return;
+    }
+    if (Math.abs(this.teams[b][0].x - ax.x) > v.blockReachM || ax.y > v.blockTopY) {
+      this.events.push({ type: 'whiff', side: b, offsetMs, reason: 'reach' }); // around or over the hands
+      return;
+    }
+    const r = this.rng.next();
+    const good = timing === 'good';
+    const stuff = r < (good ? v.stuffChance : v.stuffChance * 0.3);
+    const touch = !stuff && r < (good ? 0.95 : 0.6);
+    if (!stuff && !touch) return; // through the hands
+    const g = sideSign(b);
+    const jitter = (this.rng.next() * 2 - 1) * 1.2;
+    const ball: Ball = stuff
+      ? { p: v3(ax.x, ax.y, -g * 0.15), v: v3(jitter, -1.5 - this.rng.next() * 2, -g * (3 + this.rng.next() * 2)), w: v3() }
+      : { p: v3(ax.x, ax.y, g * 0.15), v: v3(jitter, 3.5 + this.rng.next() * 1.5, g * (2 + this.rng.next())), w: v3() };
+    this.note = stuff ? 'stuff' : 'block-touch';
+    this.strike(b, 0, 'block', ball, ax.tCross, offsetMs, timing);
+  }
+
+  /** Where and when a just-launched ball crosses the net plane (ignoring the net itself). */
+  private netCross(launched: Ball): { dt: number; x: number; y: number } | null {
+    const s = cloneBall(launched);
+    for (let t = 0; t < 2; t += this.dt) {
+      const x0 = s.p.x;
+      const y0 = s.p.y;
+      const z0 = s.p.z;
+      const e = stepVolley(s, this.dt, this.v, { ignoreNet: true });
+      if (z0 !== 0 && Math.sign(z0) !== Math.sign(s.p.z)) {
+        const f = z0 / (z0 - s.p.z);
+        return { dt: t + this.dt * f, x: x0 + (s.p.x - x0) * f, y: y0 + (s.p.y - y0) * f };
+      }
+      if (e?.type === 'land') return null;
+    }
+    return null;
   }
 
   /** A swing from `side`'s player `who` (0 = main, 1 = human setter), `ageReal` seconds ago (judged at the swing moment). */
@@ -375,10 +478,7 @@ export class VolleyGame {
     const tSwing = Math.max(this.simTime - Math.max(ageReal, 0) * this.v.gameSpeed, this.ring[0]?.t ?? this.simTime);
     const c = this.contact;
     const main = this.teams[side][who];
-    if (who === 0 && this.isRaise(side, f, tSwing)) {
-      this.jumpAt[side] = tSwing;
-      return { result: 'none' };
-    }
+    if (who === 0 && this.tryBlock(side, tSwing)) return { result: 'none' };
     const live = (this.phase === 'toss' || this.phase === 'rally') && c !== null && c.side === side && c.who === who && !c.done;
     if (!live) {
       main.action = 'spike';
@@ -402,23 +502,15 @@ export class VolleyGame {
     this.standing = false;
     const touch =
       c.kind === 'serve'
-        ? this.humanServe(side, f, offsetMs, windowMs, timing, at.ball)
+        ? this.humanServe(side, f, offsetMs, windowMs, timing, at.ball, tSwing)
         : c.kind === 'dig'
           ? this.humanDig(side, f, timing, at.ball, c.reach)
           : c.kind === 'set'
-            ? this.humanSet(side, offsetMs, windowMs, timing, at.ball, c.difficulty ?? 0)
+            ? this.humanSet(side, who, offsetMs, windowMs, timing, at.ball, c.difficulty ?? 0)
             : this.humanAttack(side, f, offsetMs, windowMs, timing, at.ball, tSwing);
     this.strike(side, who, touch.kind, touch.ball, at.t, offsetMs, timing);
     const strength = clamp(len(touch.ball.v) / this.v.spikeMax, 0, 1);
     return { result: 'hit', offsetMs, timing, strength };
-  }
-
-  /** An upward swing while our attack is coming (set in the air, or the attack not yet due) = raising the hands to jump. */
-  private isRaise(side: Side, f: SwingFeatures, tSwing: number): boolean {
-    const c = this.contact;
-    if (f.path < this.v.raisePathDeg || !c || c.done || c.side !== side || (this.phase !== 'rally' && this.phase !== 'toss')) return false;
-    if (c.kind === 'set') return true;
-    return c.kind === 'attack' && c.who === 0 && tSwing < c.t - 0.15 * this.v.gameSpeed;
   }
 
   private ballAt(t: number): { t: number; ball: Ball } {
@@ -448,9 +540,11 @@ export class VolleyGame {
     return { x: ownX * sign + this.rng.gauss() * scatter, z: -sign * depth + this.rng.gauss() * scatter };
   }
 
-  private humanServe(side: Side, f: SwingFeatures, offsetMs: number, windowMs: number, timing: TimingClass, at: Ball): { kind: TouchKind; ball: Ball } {
+  private humanServe(side: Side, f: SwingFeatures, offsetMs: number, windowMs: number, timing: TimingClass, at: Ball, tSwing: number): { kind: TouchKind; ball: Ball } {
     const v = this.v;
-    const speed = v.serveMin + this.power(f) * (v.serveMax - v.serveMin);
+    const jumped = this.autoJump() || this.jumped(side, tSwing);
+    this.note = jumped && !this.autoJump() ? 'jump-serve' : undefined;
+    const speed = (v.serveMin + this.power(f) * (v.serveMax - v.serveMin)) * (jumped ? v.jumpBoost : 1);
     const target = this.aim(side, f, offsetMs, windowMs, at.p.x, 4.5, v.halfL - 0.6);
     const ball = this.drive(side, at.p, target, speed, timing === 'borderline' ? this.pickError() : 'none');
     return { kind: 'serve', ball };
@@ -491,12 +585,12 @@ export class VolleyGame {
   }
 
   /** Human setter (same-team two-player): timing places the set along the net, early = toward your left. */
-  private humanSet(side: Side, offsetMs: number, windowMs: number, timing: TimingClass, at: Ball, difficulty: number): { kind: TouchKind; ball: Ball } {
+  private humanSet(side: Side, who: 0 | 1, offsetMs: number, windowMs: number, timing: TimingClass, at: Ball, difficulty: number): { kind: TouchKind; ball: Ball } {
     const sign = sideSign(side);
     const offN = clamp(offsetMs / windowMs, -1, 1);
     const err = (timing === 'borderline' ? this.v.passErrorM * 0.7 : 0) + difficulty * this.v.passErrorM;
     const a = this.rng.next() * Math.PI * 2;
-    const x = sign * clamp(this.v.attackLane + offN * 1.2, -this.v.halfW + 0.6, this.v.halfW - 0.6) + Math.cos(a) * err;
+    const x = sign * clamp(this.lane(who === 0 ? 1 : 0) + offN * 1.2, -this.v.halfW + 0.6, this.v.halfW - 0.6) + Math.cos(a) * err;
     const to = v3(x, this.v.attackHeight, sign * (this.v.attackGap + Math.abs(Math.sin(a) * err)));
     return { kind: 'set', ball: { p: { ...at.p }, v: lobTo(at.p, to, this.v.setApex, this.v, this.dt), w: v3() } };
   }
@@ -514,11 +608,10 @@ export class VolleyGame {
     // Phone: a straight-down swing goes down the line, a swing across the body goes cross-court. Mouse: timing decides.
     const cross = f.sweep === undefined || tip ? null : f.sweep >= v.crossSweep;
     this.note = cross === null ? undefined : cross ? 'cross' : 'line';
-    // No jump: a standing hit, with power capped (it can't be a smash).
-    const standing = !tip && this.jumpRequired() && !this.jumped(side, tSwing);
+    // Jumping is optional: a jump just before the swing adds power (Easy assist always jumps).
+    const standing = !tip && !this.autoJump() && !this.jumped(side, tSwing);
     this.standing = standing;
-    const power = standing ? Math.min(this.power(f), v.standingSpikePower) : this.power(f);
-    const speed = tip ? v.tipSpeed : v.spikeMin + power * (v.spikeMax - v.spikeMin);
+    const speed = tip ? v.tipSpeed : (v.spikeMin + this.power(f) * (v.spikeMax - v.spikeMin)) * (standing ? 1 : v.jumpBoost);
     const target = tip ? this.aim(side, f, offsetMs, windowMs, at.p.x, 2.2, 4.0) : this.aim(side, f, offsetMs, windowMs, at.p.x, v.depthNear, v.depthFar, cross);
     const ball = tip
       ? { p: { ...at.p }, v: lobTo(at.p, { x: target.x, y: v.ballR, z: target.z }, at.p.y + 1.2, v, this.dt), w: v3() }
@@ -570,7 +663,8 @@ export class VolleyGame {
     this.ball = cloneBall(launched);
     this.ring = this.ring.filter((r) => r.t <= tHit);
     this.ring.push({ t: tHit, ball: cloneBall(this.ball) });
-    this.plan(side, kind, tHit);
+    this.trackAttack(side, kind, launched, tHit);
+    this.plan(side, who, kind, tHit);
     this.replay(tHit);
   }
 
@@ -585,10 +679,38 @@ export class VolleyGame {
     }
   }
 
-  /** Who plays the ball next, after `side` played a `kind` touch launched at `tHit`. */
-  private plan(side: Side, kind: TouchKind, tHit: number): void {
-    if (kind === 'dig') this.planOwn(side, 1, 'set', this.v.setHeight, tHit);
-    else if (kind === 'set') this.planOwn(side, 0, 'attack', this.v.attackHeight, tHit);
+  /**
+   * After an attack, the hitting team's (human) main player stays at the net to block the return, and the
+   * attack heading to a blocker is tracked to its net crossing.
+   */
+  private trackAttack(side: Side, kind: TouchKind, launched: Ball, tHit: number): void {
+    if (kind === 'serve') this.blocker[side] = false;
+    if (kind !== 'spike' && kind !== 'tip') {
+      this.attackX = null;
+      return;
+    }
+    this.blocker[side] = this.isHuman(side, 0);
+    const b = other(side);
+    const nc = this.blocker[b] && this.isHuman(b, 0) ? this.netCross(launched) : null;
+    const early = this.blockAt[b];
+    this.blockAt[b] = null;
+    this.attackX = nc ? { side, tCross: tHit + nc.dt, x: nc.x, y: nc.y, blockAt: early !== null && tHit - early < 1.5 * this.v.gameSpeed ? early : null, resolved: false } : null;
+  }
+
+  /** Lateral attack lane (own frame) for `who`: the main player attacks on the right, the setter on the left. */
+  private lane(who: 0 | 1): number {
+    return who === 0 ? this.v.attackLane : -this.v.attackLane;
+  }
+
+  /** Who plays the ball next, after `side`'s player `who` played a `kind` touch launched at `tHit`. */
+  private plan(side: Side, who: 0 | 1, kind: TouchKind, tHit: number): void {
+    const mate = who === 0 ? 1 : 0;
+    if (kind === 'dig') this.planOwn(side, mate, 'set', this.v.setHeight, tHit);
+    else if (kind === 'block') {
+      // A touch up onto our side is our first touch; a stuff back down on their side can't be played.
+      if (this.ball.v.z * sideSign(side) > 0) this.planOwn(side, 1, 'set', this.v.setHeight, tHit);
+      else this.contact = null;
+    } else if (kind === 'set') this.planOwn(side, mate, 'attack', this.v.attackHeight, tHit);
     else this.planReceive(other(side), tHit);
   }
 
@@ -610,20 +732,22 @@ export class VolleyGame {
       this.contact = null;
       return;
     }
-    if (this.settings.controllers[side] === 'cpu') {
+    // Our main player is up at the net blocking: the teammate behind digs.
+    const who: 0 | 1 = this.blocker[side] && this.isHuman(side, 0) ? 1 : 0;
+    if (!this.isHuman(side, who) && this.settings.controllers[side] !== 'remote') {
       const land = flight(this.ball.p, this.ball.v, this.v, this.dt).land;
       if (!isIn(land, this.v)) {
         this.contact = null; // let it go: it's out
         return;
       }
     }
-    this.contact = { side, who: 0, kind: 'dig', t: tHit + r.t, p: r.p, from: tHit, done: false, reach: this.reachSide(side, r.p.x) };
+    this.contact = { side, who, kind: 'dig', t: tHit + r.t, p: r.p, from: tHit, done: false, reach: this.reachSide(side, who, r.p.x) };
   }
 
   /** Which side of the receiver's body the ball comes to: the side it's already on (own frame), else the outside. */
-  private reachSide(side: Side, ballX: number): -1 | 1 {
+  private reachSide(side: Side, who: 0 | 1, ballX: number): -1 | 1 {
     const sign = sideSign(side);
-    const dx = (ballX - this.teams[side][0].x) * sign;
+    const dx = (ballX - this.teams[side][who].x) * sign;
     if (Math.abs(dx) > 0.25) return dx > 0 ? 1 : -1;
     return ballX * sign >= 0 ? 1 : -1;
   }
@@ -637,24 +761,25 @@ export class VolleyGame {
     // People and the remote team (online) play their own touches.
     if (this.isHuman(c.side, c.who) || c.side === this.remoteSide) return;
     c.done = true;
-    const lvl = this.v.cpu[this.settings.cpuLevel];
+    // The CPU team plays at the chosen level; a person's AI teammate is a steady 'normal'.
+    const lvl = this.v.cpu[this.settings.controllers[c.side] === 'cpu' ? this.settings.cpuLevel : 'normal'];
     const at = this.ball.p;
     if (c.kind === 'set') {
       const sign = sideSign(c.side);
       const err = (c.difficulty ?? 0) * this.v.passErrorM * 1.2;
       const a = this.rng.next() * Math.PI * 2;
-      const to = v3(sign * this.v.attackLane + Math.cos(a) * err, this.v.attackHeight, sign * (this.v.attackGap + Math.abs(Math.sin(a) * err)));
-      this.strike(c.side, 1, 'set', { p: { ...at }, v: lobTo(at, to, this.v.setApex, this.v, this.dt), w: v3() }, this.simTime);
+      const to = v3(sign * this.lane(c.who === 0 ? 1 : 0) + Math.cos(a) * err, this.v.attackHeight, sign * (this.v.attackGap + Math.abs(Math.sin(a) * err)));
+      this.strike(c.side, c.who, 'set', { p: { ...at }, v: lobTo(at, to, this.v.setApex, this.v, this.dt), w: v3() }, this.simTime);
       return;
     }
     if (c.kind === 'dig') {
       const incoming = len(this.ball.v);
       const chance = clamp(lvl.digRate - Math.max(0, incoming - 16) * 0.025, 0.15, 0.97);
       if (this.rng.next() < chance) {
-        this.strike(c.side, 0, 'dig', this.pass(c.side, at, (1 - lvl.digRate) * this.v.passErrorM), this.simTime);
+        this.strike(c.side, c.who, 'dig', this.pass(c.side, at, (1 - lvl.digRate) * this.v.passErrorM), this.simTime);
       } else {
         // Shank: it pops off the arms somewhere awkward.
-        this.strike(c.side, 0, 'dig', this.shank(at), this.simTime);
+        this.strike(c.side, c.who, 'dig', this.shank(at), this.simTime);
       }
       return;
     }
@@ -668,7 +793,7 @@ export class VolleyGame {
     };
     const speed = serve ? this.v.serveMin + this.rng.next() * (this.v.serveMax - this.v.serveMin) * 0.6 : lvl.attackSpeed * (0.8 + this.rng.next() * 0.35);
     const error = this.rng.next() < lvl.errorRate ? this.pickError() : 'none';
-    this.strike(c.side, 0, serve ? 'serve' : 'spike', this.drive(c.side, at, target, speed, error), this.simTime);
+    this.strike(c.side, c.who, serve ? 'serve' : 'spike', this.drive(c.side, at, target, speed, error), this.simTime);
   }
 
   // ───────────────────────── Movement ─────────────────────────
@@ -681,27 +806,35 @@ export class VolleyGame {
       const [main, mate] = this.teams[side];
       if (this.phase === 'rally' || this.phase === 'toss') {
         if (c && c.side === side) {
-          if (c.who === 0 && c.kind !== 'serve') {
-            // Stand just behind the ball so it meets the arms.
-            main.targetX = c.p.x - (c.kind === 'dig' ? (c.reach ?? 0) * g * v.reachOffsetM : 0);
-            main.targetZ = c.p.z + g * (c.kind === 'attack' ? 0.45 : 0.3);
-          } else if (c.who === 1) {
-            main.targetX = g * v.attackLane;
-            main.targetZ = g * 4.2; // approach start
+          const actor = this.teams[side][c.who];
+          const partner = this.teams[side][c.who === 0 ? 1 : 0];
+          if (c.kind !== 'serve') {
+            // Stand just behind the ball so it meets the arms (a dig arrives at one side of the body).
+            actor.targetX = c.p.x - (c.kind === 'dig' ? (c.reach ?? 0) * g * v.reachOffsetM : 0);
+            actor.targetZ = c.p.z + g * (c.kind === 'attack' ? 0.45 : 0.3);
           }
-          if (c.who === 1) {
-            mate.targetX = c.p.x;
-            mate.targetZ = c.p.z + g * 0.3;
-          } else if (c.kind === 'dig') {
-            mate.targetX = 0;
-            mate.targetZ = g * (v.setterGap + 0.4);
+          if (c.kind === 'dig') {
+            partner.targetX = 0;
+            partner.targetZ = g * (v.setterGap + 0.4);
+          } else if (c.kind === 'set') {
+            partner.targetX = g * this.lane(c.who === 0 ? 1 : 0);
+            partner.targetZ = g * 4.2; // approach start
           }
         } else if (c && c.side !== side) {
-          // Ball going to the other team: back to defence.
-          main.targetX = g * 1.8;
-          main.targetZ = g * 5.4;
-          mate.targetX = -g * 1.8;
-          mate.targetZ = g * 5.2;
+          if (this.blocker[side] && this.isHuman(side, 0)) {
+            // At the net, lined up with where their attack will come from; the teammate defends behind.
+            const from = c.kind === 'attack' ? c.p.x : c.kind === 'set' ? sideSign(c.side) * this.lane(c.who === 0 ? 1 : 0) : main.targetX;
+            main.targetX = clamp(from, -v.halfW + 0.5, v.halfW - 0.5);
+            main.targetZ = g * 0.6;
+            mate.targetX = 0;
+            mate.targetZ = g * 5.4;
+          } else {
+            // Ball going to the other team: back to defence.
+            main.targetX = g * 1.8;
+            main.targetZ = g * 5.4;
+            mate.targetX = -g * 1.8;
+            mate.targetZ = g * 5.2;
+          }
         }
       }
       for (const [p, speed] of [

@@ -29,9 +29,9 @@ export const defaultConfig = {
   /** Phone jump detection (accelerometer incl. gravity): a takeoff push, then a moment of free fall. */
   jump: {
     pushMs2: 13, // |a| above this = takeoff push (gravity alone is 9.8)
-    freefallMs2: 3.5, // |a| below this = in the air
-    minAirMs: 90, // free fall for at least this long counts as a jump
-    pushToAirMs: 450, // the push must come within this before the free fall
+    freefallMs2: 5, // |a| below this = in the air (lenient: the hand holding the phone moves a little)
+    minAirMs: 70, // free fall for at least this long counts as a jump
+    pushToAirMs: 500, // the push must come within this before the free fall
     refractoryMs: 700,
   },
   swing: {
@@ -108,10 +108,10 @@ export const defaultConfig = {
     attackGap: 1.4, // m from the net where sets go
     attackLane: 2.2, // m from the centre line (the attacker's side)
     spikeMin: 11, // m/s at the slowest swing
-    spikeMax: 26, // m/s at the fastest
+    spikeMax: 22, // m/s at the fastest (standing); a jump multiplies by jumpBoost
     tipSpeed: 8, // upward-brush swing = soft shot over the block
     serveMin: 9,
-    serveMax: 19,
+    serveMax: 17,
     windowScale: 1.5, // timing windows are the assist window × this (bigger, slower ball)
     lateralRange: 2.8, // m of aim from early/late timing
     depthNear: 2.6, // m past the net, closed face
@@ -121,10 +121,15 @@ export const defaultConfig = {
     mateSpeed: 6.5,
     pointsToWin: 21,
     decidingSetPoints: 15,
-    // Spikes need a jump (phone accelerometer, or J): the jump must start within this window before the swing.
-    jumpLeadMaxMs: 1800, // generous: "hands up" can come as soon as the set is in the air
-    jumpLagMaxMs: 150, // …or this soon after it (detection can trail the swing)
-    standingSpikePower: 0.2, // a spike without a jump: power capped to this fraction (≈50 km/h, below SMASH)
+    // Jumping is optional: a jump (phone accelerometer, or J) shortly before a spike or serve multiplies its speed.
+    jumpBoost: 1.2,
+    jumpLeadMaxMs: 1000, // the take-off must be within this before the swing…
+    jumpLagMaxMs: 250, // …or this soon after it (detection can trail the swing)
+    // Blocking: after your team attacks, your main player waits at the net. Jump, raise your hands or swing as the
+    // other team's attack crosses the net (assist window × windowScale) to block it.
+    blockReachM: 1.0, // m: the attack must cross the net within this of the blocker
+    blockTopY: 3.35, // m: hands' reach at the top of the jump (tips and high balls go over)
+    stuffChance: 0.55, // well timed: stuff it straight back down (else mostly a soft touch onto your side)
     // Receiving: the ball comes to one side of your body; the phone must point to that side (heading beyond this).
     reachSideDeg: 10,
     reachOffsetM: 0.7, // m: how far to the side of the player a served/attacked ball arrives
@@ -133,8 +138,7 @@ export const defaultConfig = {
     passAimMPerDeg: 0.07, // m of sideways pass per degree of tilt beyond the dead zone
     passMaxOffM: 5,
     setDifficultyM: 0.9, // a pass this far off the setter's spot starts making the set harder (smaller window, spray)
-    // Attacking: an upward swing ("hands up") before the attack is the jump; then the spike's swing decides the shot.
-    raisePathDeg: 200, // deg/s of upward rotation that counts as raising the hands
+    // Attacking: the spike's swing decides the shot.
     tipMaxDegPerSec: 550, // a swing slower than this is a light tap = tip
     crossSweep: 0.45, // swing at least this much across the body = cross-court, otherwise down the line
     timingRingSec: 1.1, // how long before contact the shrinking timing circle appears
